@@ -2,7 +2,8 @@
 <html lang="fr">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#075E54">
     <title>Coopérative Fatime Pro - Mobile</title>
     <style>
         * {
@@ -32,6 +33,7 @@
         .app {
             max-width: 100%;
             height: 100vh;
+            height: 100dvh;
             background: var(--white);
             display: flex;
             flex-direction: column;
@@ -464,6 +466,7 @@
                 max-width: 420px;
                 margin: 0 auto;
                 height: 100vh;
+                height: 100dvh;
                 border-left: 1px solid #ddd;
                 border-right: 1px solid #ddd;
             }
@@ -518,9 +521,9 @@
                     <button class="btn-primary" onclick="addTask()">Ajouter</button>
                 </div>
                 <div class="filter-bar">
-                    <button class="filter-btn active" onclick="filterTasks('all')">Tous</button>
-                    <button class="filter-btn" onclick="filterTasks('pending')">En cours</button>
-                    <button class="filter-btn" onclick="filterTasks('done')">Terminés</button>
+                    <button class="filter-btn active" onclick="filterTasks('all', this)">Tous</button>
+                    <button class="filter-btn" onclick="filterTasks('pending', this)">En cours</button>
+                    <button class="filter-btn" onclick="filterTasks('done', this)">Terminés</button>
                 </div>
                 <div id="taskList" class="list-container"></div>
             </div>
@@ -528,7 +531,7 @@
             <!-- FINANCE -->
             <div id="financeTab" class="tab-pane">
                 <div class="input-group">
-                    <input type="number" id="financeInput" placeholder="Montant (+entrée / -dépense)">
+                    <input type="text" inputmode="decimal" id="financeInput" aria-label="Montant" placeholder="Montant (+entrée / -dépense)">
                     <button class="btn-primary" onclick="addFinance()">Ajouter</button>
                 </div>
                 <div class="quick-actions">
@@ -559,7 +562,7 @@
                     
                     <div class="profile-stats">
                         <div class="profile-stat">
-                            <span class="stat-value">0</span>
+                            <span class="stat-value" id="profileDays">0</span>
                             <span class="stat-label">Jours</span>
                         </div>
                         <div class="profile-stat">
@@ -610,6 +613,47 @@
         let members = JSON.parse(localStorage.getItem("membersFatime")) || [];
         let currentFilter = 'all';
 
+        function newId() {
+            if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+            return Date.now().toString(36) + Math.random().toString(36).slice(2);
+        }
+
+        // Anciennes dates enregistrées avec toLocaleString() (ex. "28/12/2026 11:17:14")
+        function parseLegacyDate(value) {
+            if (!value) return null;
+            const m = String(value).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})[ ,]+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+            if (m) {
+                const d = new Date(+m[3], +m[2] - 1, +m[1], +m[4], +m[5], +(m[6] || 0));
+                return isNaN(d) ? null : d.toISOString();
+            }
+            const d = new Date(value);
+            return isNaN(d) ? null : d.toISOString();
+        }
+
+        function migrate(list, hasDate) {
+            list.forEach(item => {
+                if (!item.id) item.id = newId();
+                if (hasDate && !item.createdAt) item.createdAt = parseLegacyDate(item.date);
+            });
+        }
+        migrate(tasks, true);
+        migrate(finance, true);
+        migrate(members, false);
+        members.forEach(m => { if (m.joinedAt === undefined) m.joinedAt = null; });
+
+        if (!localStorage.getItem("firstUseFatime")) {
+            localStorage.setItem("firstUseFatime", new Date().toISOString());
+        }
+
+        function formatDate(iso, fallback) {
+            if (!iso) return fallback || '';
+            return new Date(iso).toLocaleString('fr-FR');
+        }
+
+        function timeOf(iso) {
+            return iso ? new Date(iso).getTime() : 0;
+        }
+
         // ==================== UTILITAIRES ====================
         function saveAll() {
             localStorage.setItem("tasksFatime", JSON.stringify(tasks));
@@ -653,15 +697,15 @@
             if (!activities) return;
             
             const allActivities = [
-                ...tasks.slice(-5).map(t => ({ text: `📝 ${t.text}`, date: t.date })),
-                ...finance.slice(-5).map(f => ({ text: `💰 ${f.amount > 0 ? '+' : ''}${f.amount}FCFA`, date: f.date })),
-                ...members.slice(-5).map(m => ({ text: `👥 ${m.name} a rejoint`, date: new Date().toLocaleString() }))
+                ...tasks.slice(-5).map(t => ({ text: `📝 ${t.text}`, at: t.createdAt, fallback: t.date })),
+                ...finance.slice(-5).map(f => ({ text: `💰 ${f.amount > 0 ? '+' : ''}${f.amount} FCFA`, at: f.createdAt, fallback: f.date })),
+                ...members.slice(-5).map(m => ({ text: `👥 ${m.name} a rejoint`, at: m.joinedAt, fallback: '' }))
             ];
             
-            const sorted = allActivities.sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 5);
+            const sorted = allActivities.sort((a, b) => timeOf(b.at) - timeOf(a.at)).slice(0, 5);
             
             activities.innerHTML = sorted.length ? 
-                sorted.map(a => `<div class="activity-item">${a.text}<br><small>${a.date}</small></div>`).join('') :
+                sorted.map(a => `<div class="activity-item">${escapeHtml(a.text)}<br><small>${escapeHtml(formatDate(a.at, a.fallback))}</small></div>`).join('') :
                 '<div class="activity-item">Aucune activité récente</div>';
         }
 
@@ -677,26 +721,24 @@
                 filteredTasks = tasks.filter(t => t.done);
             }
             
-            list.innerHTML = filteredTasks.length ? filteredTasks.map((t, i) => {
-                const originalIndex = tasks.findIndex(task => task.date === t.date && task.text === t.text);
-                return `
+            list.innerHTML = filteredTasks.length ? filteredTasks.map(t => `
                 <div class="task ${t.done ? 'done' : ''}">
                     <div class="task-content">
                         <div class="task-text">${escapeHtml(t.text)}</div>
-                        <div class="task-date">${t.date}</div>
+                        <div class="task-date">${escapeHtml(formatDate(t.createdAt, t.date))}</div>
                     </div>
                     <div class="actions">
-                        <button onclick="toggleTask(${originalIndex})" title="${t.done ? 'Marquer non terminé' : 'Marquer terminé'}">✔</button>
-                        <button onclick="removeTask(${originalIndex})" title="Supprimer">🗑</button>
+                        <button onclick="toggleTask('${t.id}')" title="${t.done ? 'Marquer non terminé' : 'Marquer terminé'}" aria-label="${t.done ? 'Marquer non terminé' : 'Marquer terminé'}">✔</button>
+                        <button onclick="removeTask('${t.id}')" title="Supprimer" aria-label="Supprimer la tâche">🗑</button>
                     </div>
                 </div>
-            `}).join('') : '<div class="task">Aucune tâche</div>';
+            `).join('') : '<div class="task">Aucune tâche</div>';
         }
 
-        function filterTasks(filter) {
+        function filterTasks(filter, element) {
             currentFilter = filter;
             document.querySelectorAll('.filter-btn').forEach(btn => btn.classList.remove('active'));
-            event.target.classList.add('active');
+            element.classList.add('active');
             renderTasks();
         }
 
@@ -708,9 +750,10 @@
             }
             
             tasks.push({
+                id: newId(),
                 text: input.value.trim(),
                 done: false,
-                date: new Date().toLocaleString()
+                createdAt: new Date().toISOString()
             });
             
             input.value = "";
@@ -720,16 +763,18 @@
             input.blur();
         }
 
-        function toggleTask(i) {
-            tasks[i].done = !tasks[i].done;
+        function toggleTask(id) {
+            const task = tasks.find(t => t.id === id);
+            if (!task) return;
+            task.done = !task.done;
             saveAll();
             renderTasks();
             renderDashboard();
         }
 
-        function removeTask(i) {
+        function removeTask(id) {
             if (confirm("Supprimer cette tâche ?")) {
-                tasks.splice(i, 1);
+                tasks = tasks.filter(t => t.id !== id);
                 saveAll();
                 renderTasks();
                 renderDashboard();
@@ -741,14 +786,14 @@
             const list = document.getElementById("financeList");
             if (!list) return;
             
-            list.innerHTML = finance.length ? finance.map((f, i) => `
+            list.innerHTML = finance.length ? finance.map(f => `
                 <div class="task">
                     <div class="task-content">
-                        <div class="task-text">${f.text}: ${f.amount > 0 ? '+' : ''}${f.amount} FCFA</div>
-                        <div class="task-date">${f.date}</div>
+                        <div class="task-text">${escapeHtml(f.text)}: ${f.amount > 0 ? '+' : ''}${escapeHtml(String(f.amount))} FCFA</div>
+                        <div class="task-date">${escapeHtml(formatDate(f.createdAt, f.date))}</div>
                     </div>
                     <div class="actions">
-                        <button onclick="removeFinance(${i})" title="Supprimer">🗑</button>
+                        <button onclick="removeFinance('${f.id}')" title="Supprimer" aria-label="Supprimer la transaction">🗑</button>
                     </div>
                 </div>
             `).join('') : '<div class="task">Aucune transaction</div>';
@@ -756,9 +801,10 @@
 
         function quickAddFinance(amount) {
             finance.push({
+                id: newId(),
                 text: amount > 0 ? "Entrée" : "Dépense",
                 amount: amount,
-                date: new Date().toLocaleString()
+                createdAt: new Date().toISOString()
             });
             saveAll();
             renderFinance();
@@ -767,17 +813,19 @@
 
         function addFinance() {
             const input = document.getElementById("financeInput");
-            let value = parseInt(input.value);
+            const raw = input.value.trim().replace(/\s/g, '').replace(',', '.');
+            const value = /^[+-]?\d+(\.\d{1,2})?$/.test(raw) ? Number(raw) : NaN;
             
-            if (isNaN(value) || value === 0) {
-                showNotification('Entrez un nombre valide', 'info');
+            if (!Number.isFinite(value) || value === 0) {
+                showNotification('Entrez un nombre valide (ex. 12,50 ou -2000)', 'info');
                 return;
             }
             
             finance.push({
+                id: newId(),
                 text: value > 0 ? "Entrée" : "Dépense",
                 amount: value,
-                date: new Date().toLocaleString()
+                createdAt: new Date().toISOString()
             });
             
             input.value = "";
@@ -787,9 +835,9 @@
             input.blur();
         }
 
-        function removeFinance(i) {
+        function removeFinance(id) {
             if (confirm("Supprimer cette transaction ?")) {
-                finance.splice(i, 1);
+                finance = finance.filter(f => f.id !== id);
                 saveAll();
                 renderFinance();
                 renderDashboard();
@@ -801,13 +849,13 @@
             const list = document.getElementById("memberList");
             if (!list) return;
             
-            list.innerHTML = members.length ? members.map((m, i) => `
+            list.innerHTML = members.length ? members.map(m => `
                 <div class="task">
                     <div class="task-content">
                         <div class="task-text">${escapeHtml(m.name)}</div>
                     </div>
                     <div class="actions">
-                        <button onclick="removeMember(${i})" title="Supprimer">🗑</button>
+                        <button onclick="removeMember('${m.id}')" title="Supprimer" aria-label="Supprimer le membre">🗑</button>
                     </div>
                 </div>
             `).join('') : '<div class="task">Aucun membre</div>';
@@ -820,7 +868,7 @@
                 return;
             }
             
-            members.push({ name: input.value.trim() });
+            members.push({ id: newId(), name: input.value.trim(), joinedAt: new Date().toISOString() });
             input.value = "";
             saveAll();
             renderMembers();
@@ -828,9 +876,9 @@
             input.blur();
         }
 
-        function removeMember(i) {
+        function removeMember(id) {
             if (confirm("Supprimer ce membre ?")) {
-                members.splice(i, 1);
+                members = members.filter(m => m.id !== id);
                 saveAll();
                 renderMembers();
                 renderDashboard();
@@ -841,6 +889,13 @@
         function updateProfileStats() {
             const profileTasks = document.getElementById("profileTasks");
             const profileBalance = document.getElementById("profileBalance");
+            const profileDays = document.getElementById("profileDays");
+            
+            if (profileDays) {
+                const first = new Date(localStorage.getItem("firstUseFatime"));
+                const days = Math.floor((Date.now() - first.getTime()) / 86400000);
+                profileDays.textContent = Number.isFinite(days) ? Math.max(days, 0) + 1 : 1;
+            }
             
             if (profileTasks) {
                 profileTasks.textContent = tasks.length;
@@ -946,9 +1001,10 @@
     </script> 
 <script>
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("service-worker.js")
-    .then(() => console.log("Service Worker actif"))
-    .catch(err => console.log("Erreur SW:", err));
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/service-worker.js")
+      .catch(err => console.log("Erreur SW:", err));
+  });
 }
 </script>
 </body>
